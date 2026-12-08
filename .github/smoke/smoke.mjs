@@ -4,13 +4,18 @@
 // TypeScript versions exactly, installs the packed wrapper into it (npm refuses
 // the install if the peer range doesn't cover that Angular), builds it, and then
 // checks in headless Chrome that:
+//   - the app runs on the change-detection path asked for (zoneless or zone.js),
 //   - the editor starts, with the initial model as its content,
 //   - typing in the editor updates the model,
 //   - setting the model updates the editor.
 //
+// New apps are zoneless by default. --zone <zone.js version> switches the app to
+// zone.js (the polyfill plus provideZoneChangeDetection()), so the directive's
+// NgZone.run / runOutsideAngular calls are exercised with a real zone.
+//
 // Usage:
 //   node .github/smoke/smoke.mjs --cli 22.3.0 --core 22.3.2 --typescript 6.0.3 \
-//     --package /path/to/angular-froala-wysiwyg-x.y.z.tgz [--work /tmp/smoke]
+//     --package /path/to/angular-froala-wysiwyg-x.y.z.tgz [--zone 0.16.3] [--work /tmp/smoke]
 
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -58,7 +63,27 @@ function pinVersions(appDir, args) {
       }
     }
   }
+  if (args.zone) {
+    pkg.dependencies['zone.js'] = args.zone;
+  }
   writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
+}
+
+// Loads the zone.js polyfill and opts the app into zone-based change detection.
+function useZone(appDir) {
+  const angularFile = join(appDir, 'angular.json');
+  const angular = JSON.parse(readFileSync(angularFile, 'utf8'));
+  angular.projects['smoke-app'].architect.build.options.polyfills = ['zone.js'];
+  writeFileSync(angularFile, JSON.stringify(angular, null, 2) + '\n');
+
+  const configFile = join(appDir, 'src/app/app.config.ts');
+  const config = readFileSync(configFile, 'utf8');
+  if (!/import \{ ApplicationConfig, ([^}]*)\} from '@angular\/core';/.test(config) || !/providers: \[/.test(config)) {
+    throw new Error('The generated src/app/app.config.ts has changed shape; update this script.');
+  }
+  writeFileSync(configFile, config
+    .replace(/import \{ ApplicationConfig, /, 'import { ApplicationConfig, provideZoneChangeDetection, ')
+    .replace(/providers: \[/, 'providers: [\n    provideZoneChangeDetection({ eventCoalescing: true }),'));
 }
 
 const APP_COMPONENT = `import { Component } from '@angular/core';
@@ -118,7 +143,7 @@ function serve(root) {
   });
 }
 
-async function checkInBrowser(appDir, toolsDir) {
+async function checkInBrowser(appDir, toolsDir, withZone) {
   const require = createRequire(join(toolsDir, 'package.json'));
   const puppeteer = require('puppeteer');
   const browserDir = join(appDir, 'dist/smoke-app/browser');
@@ -140,6 +165,12 @@ async function checkInBrowser(appDir, toolsDir) {
     await page.goto(url, { waitUntil: 'load' });
 
     await page.waitForSelector('#editor .fr-element', { timeout: 30000 });
+    const hasZone = await page.evaluate(() => typeof window.Zone !== 'undefined');
+    if (hasZone !== withZone) {
+      throw new Error(`Expected the app to run ${withZone ? 'with zone.js' : 'zoneless'}, but zone.js is ${hasZone ? '' : 'not '}loaded.`);
+    }
+    console.log(`OK  app runs ${withZone ? 'with zone.js' : 'zoneless'}`);
+
     const initial = await page.$eval('#editor .fr-element', (el) => el.innerHTML);
     if (!initial.includes('Hello from the model')) {
       throw new Error(`The editor started without the initial model. Content: ${initial}`);
@@ -183,6 +214,9 @@ async function main() {
 
   run(`npx -y @angular/cli@${args.cli} new smoke-app --defaults --interactive=false --skip-git --skip-install --ssr=false --style=css`, work);
   pinVersions(appDir, args);
+  if (args.zone) {
+    useZone(appDir);
+  }
   run('npm install --no-audit --no-fund', appDir);
   // No --force or --legacy-peer-deps: a peer range that doesn't cover this Angular fails here.
   run(`npm install --no-audit --no-fund "${packageFile}"`, appDir);
@@ -196,8 +230,8 @@ async function main() {
   // Newer npm versions block install scripts, so puppeteer's own Chrome download may not run.
   run('npx puppeteer browsers install chrome', toolsDir);
 
-  await checkInBrowser(appDir, toolsDir);
-  console.log(`\nAngular ${args.core}: all checks passed.`);
+  await checkInBrowser(appDir, toolsDir, Boolean(args.zone));
+  console.log(`\nAngular ${args.core}${args.zone ? ` with zone.js ${args.zone}` : ''}: all checks passed.`);
 }
 
 main().catch((err) => {

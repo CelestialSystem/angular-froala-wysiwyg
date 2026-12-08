@@ -2,8 +2,9 @@ name: PR smoke test – Angular 21 and 22
 
 # The library is built with Angular 22 but declares Angular 21 and 22 as peers.
 # This builds and packs it once, installs the package into a fresh app on each
-# supported Angular major, and checks that the editor starts and that ngModel
-# follows the editor both ways.
+# supported Angular major (zoneless, the default) and into an Angular 22 app on
+# zone.js, and checks that the editor starts and that ngModel follows the editor
+# both ways.
 
 on:
   pull_request:
@@ -59,7 +60,14 @@ jobs:
             cli: 22.3.0
             core: 22.3.2
             typescript: 6.0.3
-    name: Angular ${{ matrix.angular }}
+          # New apps are zoneless by default. This one runs on zone.js, so the
+          # directive's NgZone.run / runOutsideAngular calls are checked with a real zone.
+          - angular: 22
+            cli: 22.3.0
+            core: 22.3.2
+            typescript: 6.0.3
+            zone: "0.16.3"
+    name: Angular ${{ matrix.angular }}${{ matrix.zone && ' (zone.js)' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -79,4 +87,5 @@ jobs:
             --core ${{ matrix.core }} \
             --typescript ${{ matrix.typescript }} \
             --package "$(ls "$RUNNER_TEMP"/pkg/*.tgz)" \
-            --work "$RUNNER_TEMP/smoke-${{ matrix.angular }}"
+            ${{ matrix.zone && format('--zone {0}', matrix.zone) || '' }} \
+            --work "$RUNNER_TEMP/smoke-${{ matrix.angular }}${{ matrix.zone && '-zone' || '' }}"
