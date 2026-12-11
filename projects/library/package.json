@@ -6,6 +6,9 @@
     "directory": "projects/library"
   },
   "version": "5.6.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "froala-editor": "5.6.0"
   },
